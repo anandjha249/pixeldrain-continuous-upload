@@ -1,0 +1,38 @@
+name: Continuous 8 GB uploads - 20 workers
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: continuous-upload
+  cancel-in-progress: false
+jobs:
+  upload:
+    name: Upload worker ${{ matrix.worker }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        worker: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: First 8 GB upload and verification
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          WORKER_INDEX: ${{ matrix.worker }}
+        run: python3 continuous-upload.py --once
+      - name: Keep uploading until timeout
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          WORKER_INDEX: ${{ matrix.worker }}
+        run: python3 continuous-upload.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: worker-${{ matrix.worker }}-manifest
+          path: results/
+          retention-days: 7
