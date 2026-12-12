@@ -46,35 +46,28 @@ try {
   await save();
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ acceptDownloads: true });
-  let resolveLink;
-  let rejectLink;
-  let timer;
-  const linkPromise = new Promise((resolve, reject) => { resolveLink = resolve; rejectLink = reject; });
   await context.route('**/*', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (url.origin === origin && url.pathname === '/api/file/' + file.id && request.method() === 'GET') {
-      result.capturedDownloadUrl = url.href;
-      result.browserPayloadTransferBlocked = true;
-      clearTimeout(timer);
-      resolveLink(url.href);
-      await route.abort('aborted');
-      return;
-    }
-    const headers = { ...request.headers() };
-    if (url.origin === origin) headers.authorization = 'Bearer ' + key;
+    const headers = { ...route.request().headers() };
+    if (new URL(route.request().url()).origin === origin) headers.authorization = 'Bearer ' + key;
     await route.continue({ headers });
   });
   const page = await context.newPage();
   await page.goto(result.pageUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
   const button = page.getByRole('button', { name: 'Download', exact: true }).first();
   await button.waitFor({ state: 'visible', timeout: 30000 });
-  timer = setTimeout(() => rejectLink(new Error('Download URL was not captured after clicking')), 45000);
-  const click = button.click({ timeout: 30000 }).catch(error => {
-    if (!result.capturedDownloadUrl) throw error;
-  });
-  await Promise.all([linkPromise, click]);
-  clearTimeout(timer);
+  let download;
+  try {
+    const pending = page.waitForEvent('download', { timeout: 45000 });
+    await button.click({ timeout: 30000 });
+    download = await pending;
+  } catch (error) {
+    result.pageTextOnCaptureFailure = (await page.locator('body').innerText()).slice(0, 5000);
+    await page.screenshot({path:evidence + '/capture-failure.png',fullPage:true}).catch(()=>{});
+    throw error;
+  }
+  result.capturedDownloadUrl = download.url();
+  await download.cancel();
+  result.browserDownloadCancelledAfterUrlCapture = true;
   if (new URL(result.capturedDownloadUrl).origin !== origin) throw new Error('Unexpected download origin');
   result.linkCapturedAt = new Date().toISOString();
   await browser.close(); browser = null;
