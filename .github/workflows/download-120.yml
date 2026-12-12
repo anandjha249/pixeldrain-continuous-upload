@@ -1,0 +1,78 @@
+name: Download 120 files - fresh runner per file
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: download-120-files
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      indices: ${{ steps.plan.outputs.indices }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          files=json.loads(Path('download-manifest-120.json').read_text())['files']
+          assert len(files)==120
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('indices='+json.dumps(list(range(len(files))),separators=(',',':'))+'\n')
+  download:
+    name: File ${{ matrix.index }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        index: ${{ fromJSON(needs.prepare.outputs.indices) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update -qq && sudo apt-get install -y aria2
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Capture link with Playwright and download using four connections
+        timeout-minutes: 55
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          FILE_INDEX: ${{ matrix.index }}
+        run: node download-one.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: file-${{ matrix.index }}
+          path: download-evidence/
+          retention-days: 7
+  aggregate:
+    needs: download
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: file-*
+          path: results/
+      - run: python3 aggregate-downloads.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: download-120-report
+          path: report/
+          retention-days: 7
